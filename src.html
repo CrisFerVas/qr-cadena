@@ -98,25 +98,28 @@ button:focus-visible,textarea:focus-visible,.drop:focus-visible{outline:3px soli
 
 <section id="send" class="grid">
  <div class="stage" id="stage">
-  <canvas id="qr" width="720" height="720" aria-label="Código QR animado"></canvas>
+  <canvas id="qr" width="900" height="900" aria-label="Código QR animado"></canvas>
   <div class="cap"><span>Fotograma <b id="sFrame">0</b></span><span>Bloques <b id="sK">–</b></span><span><b id="sVer">–</b></span></div>
  </div>
  <div class="panel">
   <h2>Qué enviar</h2>
   <div class="drop" id="drop" tabindex="0" role="button">
    <b id="dropT">Elegir o soltar un archivo</b>
-   <small id="dropS">Mejor archivos pequeños: hasta unos 300 KB va rápido</small>
+   <small id="dropS">En color ×3 un archivo de 1 MB tarda alrededor de un minuto</small>
   </div>
   <input type="file" id="file" class="hide">
   <label for="txt">O escribe un texto</label>
   <textarea id="txt"></textarea>
   <p class="note" id="sampleNote">Lista de equipos de ejemplo, para probar.</p>
+  <label>Modo</label>
+  <div class="chips" id="mode"></div>
   <label>Densidad de cada QR</label>
   <div class="chips" id="dens"></div>
   <label>Velocidad</label>
   <div class="chips" id="fps"></div>
   <div class="stats">
    <div class="stat key"><span>Tiempo estimado</span><b id="sEta">–</b></div>
+   <div class="stat"><span>Velocidad útil</span><b id="sRate">–</b></div>
    <div class="stat"><span>Tamaño a enviar</span><b id="sSize">–</b></div>
    <div class="stat"><span>Compresión</span><b id="sZip">–</b></div>
   </div>
@@ -124,6 +127,7 @@ button:focus-visible,textarea:focus-visible,.drop:focus-visible{outline:3px soli
    <button class="btn" id="play">Pausar</button>
    <button class="btn alt" id="full">Pantalla completa</button>
   </div>
+  <p class="note">Color ×3 lleva tres QR superpuestos en los canales rojo, verde y azul: el triple de datos por fotograma. Si el receptor no avanza, prueba Color ×2 o Blanco y negro.</p>
   <p class="note">El QR se repite sin fin con combinaciones nuevas: el receptor puede empezar en cualquier momento y saltarse fotogramas.</p>
  </div>
 </section>
@@ -142,6 +146,7 @@ button:focus-visible,textarea:focus-visible,.drop:focus-visible{outline:3px soli
   <div class="bar"><i id="pBar"></i></div>
   <div class="rs"><span>Bloques <b id="rK">0 / –</b></span><span>QR leídos <b id="rN">0</b></span><span id="rT"></span></div>
   <canvas id="blocks" width="600" height="60"></canvas>
+  <div class="rs"><span id="rEng"></span></div>
  </div>
  <div class="panel">
   <h2>Cómo leer</h2>
@@ -165,6 +170,7 @@ button:focus-visible,textarea:focus-visible,.drop:focus-visible{outline:3px soli
 <div class="how">
  <div><b>Se parte y se comprime</b><p>El archivo se comprime y se corta en bloques de unos cientos de bytes.</p></div>
  <div><b>Código fuente</b><p>Cada QR lleva un bloque o una mezcla XOR de varios. Con algo más de N QR cualesquiera se reconstruye todo.</p></div>
+ <div><b>Tres QR en uno</b><p>En modo color cada fotograma lleva un QR en el canal rojo, otro en el verde y otro en el azul; el receptor separa los canales y lee los tres.</p></div>
  <div><b>Se verifica</b><p>Al final se comprueba la huella SHA-256: si coincide, el archivo llegó idéntico.</p></div>
 </div>
 </div>
@@ -201,6 +207,13 @@ function indices(seed,K,fid){
  return[...set];
 }
 const xor=(a,b)=>{for(let i=0;i<a.length;i++)a[i]^=b[i]};
+/* Base45 (RFC 9285): cabe en el modo alfanumérico del QR y el lector nativo lo devuelve como texto limpio */
+const B45='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:',B45M=new Map([...B45].map((c,i)=>[c,i]));
+function b45e(u){let s='';for(let i=0;i<u.length;i+=2){if(i+1<u.length){let x=u[i]*256+u[i+1];const c=x%45;x=(x-c)/45;const d=x%45;s+=B45[c]+B45[d]+B45[(x-d)/45]}else{const x=u[i];s+=B45[x%45]+B45[(x/45)|0]}}return s}
+function b45d(s){if(s.length%3===1)return null;const out=new Uint8Array(Math.floor(s.length/3)*2+(s.length%3?1:0));let o=0;
+ for(let i=0;i<s.length;i+=3){const a=B45M.get(s[i]),b=B45M.get(s[i+1]);if(a===undefined||b===undefined)return null;
+  if(i+2<s.length){const c=B45M.get(s[i+2]);if(c===undefined)return null;const x=a+b*45+c*2025;if(x>65535)return null;out[o++]=x>>8;out[o++]=x&255}
+  else{const x=a+b*45;if(x>255)return null;out[o++]=x}}return out}
 
 /* ---------- Utils ---------- */
 const pipe=(u8,T)=>new Response(new Blob([u8]).stream().pipeThrough(T)).arrayBuffer().then(b=>new Uint8Array(b));
@@ -208,15 +221,17 @@ async function sha(u8){try{const h=await crypto.subtle.digest('SHA-256',u8);retu
 const enc=new TextEncoder(),dec=new TextDecoder();
 
 /* ---------- Sender ---------- */
-const DENS=[{n:'Baja',b:280},{n:'Media',b:560},{n:'Alta',b:900}];
-const FPS=[4,6,10,15];
-const S={dens:1,fps:6,blocks:null,K:0,B:0,fid:0,total:0,seed:0,ver:0,playing:true,last:0,sim:false};
+const DENS=[{n:'Baja',b:280},{n:'Media',b:560},{n:'Alta',b:900},{n:'Máxima',b:1300}];
+const FPS=[4,6,10,15,20];
+const MODES=[{n:'Blanco y negro',ch:[-1]},{n:'Color ×2',ch:[0,2]},{n:'Color ×3',ch:[0,1,2]}];
+const S={mode:2,dens:1,fps:10,blocks:null,K:0,B:0,fid:0,total:0,seed:0,ver:0,playing:true,last:0,sim:false};
 const SAMPLE=(()=>{const t=['Split','Cassette','Fan coil','UMA','VRF interior','Extractor'],z=['Recepción','Oficina','Sala de reuniones','Pasillo','Comedor','Archivo','Gerencia','Laboratorio'];let r=1234567,o='codigo,tipo,ambiente,piso,capacidad_btu,caudal_m3h\n';const n=()=>(r=Math.imul(r,1103515245)+12345>>>0)/4294967296;for(let i=1;i<=140;i++)o+=`EQ-${String(i).padStart(3,'0')},${t[n()*6|0]},${z[n()*8|0]},${1+(n()*9|0)},${(9+(n()*51|0))*1000},${300+(n()*2400|0)}\n`;return o})();
 
 function chips(el,list,label,isOn,onPick){
  el.innerHTML=list.map((x,i)=>`<button data-i="${i}" aria-pressed="${isOn(x,i)}">${label(x)}</button>`).join('');
  el.onclick=e=>{const b=e.target.closest('button');if(!b)return;onPick(list[+b.dataset.i],+b.dataset.i);[...el.children].forEach(c=>c.setAttribute('aria-pressed',c===b))};
 }
+chips($('mode'),MODES,x=>x.n,(x,i)=>i===S.mode,(x,i)=>{S.mode=i;rebuild()});
 chips($('dens'),DENS,x=>x.n+' · '+x.b+' B',(x,i)=>i===S.dens,(x,i)=>{S.dens=i;rebuild()});
 chips($('fps'),FPS,x=>x+' QR/s',x=>x===S.fps,x=>{S.fps=x;stats()});
 
@@ -242,33 +257,41 @@ function stats(){
  $('sK').textContent=S.K;
  $('sSize').textContent=fmtB(S.total);
  $('sZip').textContent=S.z?Math.round(100-100*S.zr)+'% menos':'no';
- $('sEta').textContent=fmtT(S.K*1.25/S.fps);
+ const L=MODES[S.mode].ch.length;$('sEta').textContent='≈ '+fmtT(S.K*1.2/(S.fps*L));$('sRate').textContent=fmtB(Math.round(S.B*S.fps*L/1.2))+'/s';
 }
 function frameBytes(seed){
  const {K,B,fid,blocks}=S,out=new Uint8Array(HDR+B),dv=new DataView(out.buffer);
- out[0]=0x51;out[1]=0x43;out[2]=1;dv.setUint32(4,fid);dv.setUint16(8,K);dv.setUint32(10,seed);dv.setUint32(14,S.total);
+ out[0]=0x51;out[1]=0x43;out[2]=2;out[3]=MODES[S.mode].ch.length;dv.setUint32(4,fid);dv.setUint16(8,K);dv.setUint32(10,seed);dv.setUint32(14,S.total);
  const d=out.subarray(HDR);
  for(const i of indices(seed,K,fid))xor(d,blocks.subarray(i*B,i*B+B));
  return out;
 }
-const cv=$('qr'),cx=cv.getContext('2d');
-function draw(seed){
- const bytes=frameBytes(seed);
- let s='';for(let i=0;i<bytes.length;i++)s+=String.fromCharCode(bytes[i]);
- const q=qrcode(S.ver,'L');q.addData(s,'Byte');q.make();
- const n=q.getModuleCount();if(!S.ver){S.ver=(n-17)/4;$('sVer').textContent='QR versión '+S.ver}
- const tot=n+8,px=Math.floor(720/tot),off=Math.floor((720-px*tot)/2)+4*px;
- cx.fillStyle='#fff';cx.fillRect(0,0,720,720);cx.fillStyle='#000';
- for(let r=0;r<n;r++)for(let c=0;c<n;c++)if(q.isDark(r,c))cx.fillRect(off+c*px,off+r*px,px,px);
- $('sFrame').textContent=seed;
+const cv=$('qr'),cx=cv.getContext('2d'),CV=cv.width;
+const mc=document.createElement('canvas'),mx=mc.getContext('2d');
+function matrix(seed){
+ const q=qrcode(S.ver,'L');q.mask=S.ver?3:null;q.addData(b45e(frameBytes(seed)),'Alphanumeric');q.make();return q;
 }
+function draw(f){
+ const ch=MODES[S.mode].ch,L=ch.length,qs=[];
+ for(let l=0;l<L;l++)qs.push(matrix(f*L+l));
+ const n=qs[0].getModuleCount();if(!S.ver){S.ver=(n-17)/4;$('sVer').textContent='QR versión '+S.ver+(L>1?' ×'+L:'')}
+ const t=n+8;if(mc.width!==t){mc.width=mc.height=t}
+ const im=mx.createImageData(t,t),d=im.data;d.fill(255);
+ for(let r=0;r<n;r++)for(let c=0;c<n;c++){const o=((r+4)*t+c+4)*4;
+  for(let l=0;l<L;l++)if(qs[l].isDark(r,c)){if(ch[l]<0){d[o]=d[o+1]=d[o+2]=0}else d[o+ch[l]]=0}}
+ mx.putImageData(im,0,0);
+ cx.imageSmoothingEnabled=false;cx.fillStyle='#fff';cx.fillRect(0,0,CV,CV);
+ const px=Math.floor(CV/t),off=Math.floor((CV-px*t)/2);cx.drawImage(mc,off,off,px*t,px*t);
+ $('sFrame').textContent=f;
+}
+let wl=null;const keepOn=async()=>{try{if(!wl&&document.visibilityState==='visible'){wl=await navigator.wakeLock?.request('screen');wl?.addEventListener('release',()=>wl=null)}}catch(e){}};
+document.addEventListener('visibilitychange',keepOn);document.addEventListener('pointerdown',keepOn,{once:true});
+let simBusy=false;
 function loop(t){
  requestAnimationFrame(loop);
-let wl=null;const keepOn=async()=>{try{if(!wl&&document.visibilityState==='visible')wl=await navigator.wakeLock?.request('screen');wl?.addEventListener('release',()=>wl=null)}catch(e){}};
-document.addEventListener('visibilitychange',keepOn);document.addEventListener('pointerdown',keepOn,{once:true});
  if(!S.playing||!S.blocks||t-S.last<1000/S.fps)return;
  S.last=t;draw(S.seed++);
- if(S.sim&&Math.random()>.3){const im=cx.getImageData(0,0,720,720);scan(im.data,720,720)}
+ if(S.sim&&!simBusy&&Math.random()>.3){simBusy=true;decodeImage(cx.getImageData(0,0,CV,CV)).finally(()=>simBusy=false)}
 }
 requestAnimationFrame(loop);
 
@@ -286,34 +309,38 @@ $('txt').oninput=()=>{clearTimeout(tt);tt=setTimeout(()=>{src={bytes:enc.encode(
 
 /* ---------- Receiver ---------- */
 let R=null;
-function newSession(fid,K,B,total){
- R={fid,K,B,total,known:new Array(K),n:0,pend:[],seen:new Set(),reads:0,t0:performance.now(),done:false};
+function newSession(fid,K,B,total,L){
+ R={fid,K,B,total,L,known:new Array(K),adj:Array.from({length:K},()=>[]),n:0,seen:new Set(),reads:0,t0:performance.now(),done:false};
  $('result').innerHTML='';drawBlocks();
 }
 function solve(i,d){
  const q=[[i,d]];
  while(q.length){
   const [k,v]=q.pop();if(R.known[k])continue;R.known[k]=v;R.n++;
-  for(let j=R.pend.length-1;j>=0;j--){const p=R.pend[j];if(!p.s.has(k))continue;
+  const list=R.adj[k];R.adj[k]=null;
+  for(const p of list){if(p.dead||!p.s.has(k))continue;
    xor(p.d,v);p.s.delete(k);
-   if(p.s.size<=1){R.pend.splice(j,1);if(p.s.size===1)q.push([[...p.s][0],p.d])}}
+   if(p.s.size<=1){p.dead=true;if(p.s.size===1){const j=[...p.s][0];if(!R.known[j])q.push([j,p.d])}}}
  }
 }
 function onFrame(u8){
- if(u8.length<HDR+1||u8[0]!==0x51||u8[1]!==0x43||u8[2]!==1)return;
+ if(!u8||u8.length<HDR+1||u8[0]!==0x51||u8[1]!==0x43||u8[2]!==2)return false;
  const dv=new DataView(u8.buffer,u8.byteOffset,u8.byteLength);
  const fid=dv.getUint32(4),K=dv.getUint16(8),seed=dv.getUint32(10),total=dv.getUint32(14),B=u8.length-HDR;
- if(!R||R.fid!==fid)newSession(fid,K,B,total);
- if(R.done)return;
+ if(!R||R.fid!==fid)newSession(fid,K,B,total,u8[3]||1);
+ if(R.done)return true;
  R.reads++;
- if(R.seen.has(seed)){ui();return}
+ if(R.seen.has(seed))return true;
  R.seen.add(seed);
  const d=u8.slice(HDR),rest=[];
  for(const i of indices(seed,K,fid)){if(R.known[i])xor(d,R.known[i]);else rest.push(i)}
- if(rest.length===1)solve(rest[0],d);else if(rest.length>1)R.pend.push({s:new Set(rest),d});
- ui();drawBlocks();
+ if(rest.length===1)solve(rest[0],d);else if(rest.length>1){const p={s:new Set(rest),d};for(const i of rest)R.adj[i].push(p)}
+ dirty=true;
  if(R.n===R.K)finish();
+ return true;
 }
+let dirty=false;
+(function paint(){requestAnimationFrame(paint);if(dirty&&R){dirty=false;ui();drawBlocks()}})();
 function ui(){
  if(!R)return;
  $('rK').textContent=R.n+' / '+R.K;$('rN').textContent=R.reads;
@@ -360,17 +387,52 @@ async function save(name,blob){
 function msg(t,warn){$('rMsg').textContent=t;$('rMsg').classList.toggle('warn',!!warn)}
 
 /* scanning */
-const sc=document.createElement('canvas'),sx=sc.getContext('2d',{willReadFrequently:true});
-function scan(data,w,h){const c=jsQR(data,w,h,{inversionAttempts:'dontInvert'});if(c&&c.binaryData)onFrame(Uint8Array.from(c.binaryData));}
-function scanCrop(el,w,h,f){
- const side=Math.min(w,h)*f,x=(w-side)/2,y=(h-side)/2,W=Math.round(Math.min(side,760));
- if(sc.width!==W||sc.height!==W){sc.width=W;sc.height=W}
- sx.drawImage(el,x,y,side,side,0,0,W,W);scan(sx.getImageData(0,0,W,W).data,W,W);
+let BD=null;
+(async()=>{try{if('BarcodeDetector' in window){const f=await BarcodeDetector.getSupportedFormats();if(f.includes('qr_code'))BD=new BarcodeDetector({formats:['qr_code']})}}catch(e){}
+ $('rEng').textContent=BD?'Lector nativo de Chrome (rápido)':'Lector jsQR (más lento: en Android Chrome se usa el nativo)'})();
+async function detect(img){
+ if(BD){try{return(await BD.detect(img)).map(x=>x.rawValue)}catch(e){}}
+ const c=jsQR(img.data,img.width,img.height,{inversionAttempts:'dontInvert'});return c?[c.data]:[];
 }
-function scanSource(el,w,h){
- const k=Math.min(1,900/Math.max(w,h)),W=Math.round(w*k),H=Math.round(h*k);
+/* Separación de color: aprende en cada imagen los 2^L colores que ve la cámara (k-means sobre un
+   histograma de 32^3) y clasifica cada píxel con una tabla. Corrige la mezcla de colores de la cámara. */
+function separate(img,L){
+ const d=img.data,chans=L===2?[0,2]:[0,1,2],lo=[],hi=[];
+ for(let ch=0;ch<3;ch++){const h=new Uint32Array(256);let tot=0;for(let i=0;i<d.length;i+=28){h[d[i+ch]]++;tot++}
+  let s=0,a=0;for(;a<255&&(s+=h[a])<tot*.03;a++);s=0;let z=255;for(;z>0&&(s+=h[z])<tot*.03;z--);lo.push(a);hi.push(Math.max(z,a+1))}
+ const nz=(v,ch)=>(v-lo[ch])/(hi[ch]-lo[ch]);
+ let C=[];for(let j=0;j<1<<L;j++)C.push([0,1,2].map(ch=>{const k=chans.indexOf(ch);return k<0?1:(j>>k&1)}));
+ const H=new Uint32Array(32768);for(let i=0;i<d.length;i+=4)H[(d[i]>>3)<<10|(d[i+1]>>3)<<5|d[i+2]>>3]++;
+ const P=[];for(let q=0;q<32768;q++)if(H[q])P.push([nz((q>>10<<3)+4,0),nz(((q>>5&31)<<3)+4,1),nz(((q&31)<<3)+4,2),H[q],q]);
+ const near=p=>{let bj=0,bd=1e9;for(let j=0;j<C.length;j++){const a=p[0]-C[j][0],b=p[1]-C[j][1],c=p[2]-C[j][2],e=a*a+b*b+c*c;if(e<bd){bd=e;bj=j}}return bj};
+ for(let it=0;it<8;it++){const S=C.map(()=>[0,0,0,0]);for(const p of P){const s=S[near(p)];s[0]+=p[0]*p[3];s[1]+=p[1]*p[3];s[2]+=p[2]*p[3];s[3]+=p[3]}
+  C=C.map((c,j)=>S[j][3]?[S[j][0]/S[j][3],S[j][1]/S[j][3],S[j][2]/S[j][3]]:c)}
+ const T=new Uint8Array(32768);for(const p of P)T[p[4]]=near(p);
+ const outs=chans.map(()=>new ImageData(img.width,img.height));
+ for(let i=0;i<d.length;i+=4){const j=T[(d[i]>>3)<<10|(d[i+1]>>3)<<5|d[i+2]>>3];
+  for(let k=0;k<outs.length;k++){const o=outs[k].data,v=(j>>k&1)?255:0;o[i]=o[i+1]=o[i+2]=v;o[i+3]=255}}
+ return outs;
+}
+let guess=0;
+async function decodeImage(img){
+ let got=0;const one=async im=>{for(const s of await detect(im))if(onFrame(b45d(String(s))))got++};
+ const L=R?.L;
+ if(!L||L===1)await one(img);
+ if(L>1)for(const o of separate(img,L))await one(o);
+ else if(!L&&!got)for(const o of separate(img,(guess++&1)?2:3))await one(o);
+ return got;
+}
+const sc=document.createElement('canvas'),sx=sc.getContext('2d',{willReadFrequently:true});
+const MAXS=()=>BD?1100:760;
+function grabCrop(el,w,h,f){
+ const side=Math.min(w,h)*f,x=(w-side)/2,y=(h-side)/2,W=Math.round(Math.min(side,MAXS()));
+ if(sc.width!==W||sc.height!==W){sc.width=W;sc.height=W}
+ sx.drawImage(el,x,y,side,side,0,0,W,W);return sx.getImageData(0,0,W,W);
+}
+function grab(el,w,h){
+ const k=Math.min(1,MAXS()/Math.max(w,h)),W=Math.round(w*k),H=Math.round(h*k);
  if(sc.width!==W||sc.height!==H){sc.width=W;sc.height=H}
- sx.drawImage(el,0,0,W,H);scan(sx.getImageData(0,0,W,H).data,W,H);
+ sx.drawImage(el,0,0,W,H);return sx.getImageData(0,0,W,H);
 }
 const NOCAM='La cámara en vivo no está permitida dentro de Claude. Para leer en vivo abre en Chrome: crisfervas.github.io/qr-cadena — o usa «Grabar video».';
 const vid=$('vid');let stream=null,vidUrl=null,lastVid=null,live=false;
@@ -394,13 +456,14 @@ $('bCam').onclick=async()=>{
   vid.srcObject=stream;vid.removeAttribute('src');await vid.play();showVid();fitAim();$('aim').classList.remove('hide');live=true;liveN=0;liveT=performance.now();liveTick=0;
   msg('Leyendo… deja el QR dentro del recuadro, a unos 20–40 cm, sin reflejos.');
   const rvfc='requestVideoFrameCallback' in vid;
+  let busy=false;
   const tick=()=>{if(!live)return;
-   if(vid.videoWidth){const w=vid.videoWidth,h=vid.videoHeight;
+   if(vid.videoWidth&&!busy){const w=vid.videoWidth,h=vid.videoHeight;busy=true;
     // casi siempre el recorte central (más rápido y más nítido); de vez en cuando el cuadro entero
-    (liveTick++%4===3)?scanSource(vid,w,h):scanCrop(vid,w,h,.82);liveN++;}
+    decodeImage((liveTick++%4===3)?grab(vid,w,h):grabCrop(vid,w,h,.82)).finally(()=>busy=false);liveN++;}
    const el=(performance.now()-liveT)/1000;
    if(el>1){$('rT').textContent=Math.round(liveN/el)+' análisis/s';liveN=0;liveT=performance.now()}
-   ui();if(!R?.done)rvfc?vid.requestVideoFrameCallback(tick):requestAnimationFrame(tick)};
+   if(!R?.done)rvfc?vid.requestVideoFrameCallback(tick):requestAnimationFrame(tick)};
   tick();
  }catch(e){msg(e&&e.name==='NotAllowedError'&&!window.claude?'Diste «no» al permiso de la cámara. Actívalo en el candado de la barra de direcciones y vuelve a tocar «Cámara en vivo».':NOCAM,1)}
 };
@@ -414,7 +477,7 @@ async function analyze(f,rate){
  vid.srcObject=null;vid.src=vidUrl;vid.playbackRate=rate;showVid();
  msg('Analizando el video…');
  const rvfc='requestVideoFrameCallback' in vid;
- const step=()=>{if(vid.paused||vid.ended)return;scanSource(vid,vid.videoWidth,vid.videoHeight);
+ const step=async()=>{if(vid.paused||vid.ended)return;await decodeImage(grab(vid,vid.videoWidth,vid.videoHeight));
   $('rT').textContent='Video '+Math.round(100*vid.currentTime/(vid.duration||1))+'%';
   if(R?.done)return;rvfc?vid.requestVideoFrameCallback(step):requestAnimationFrame(step)};
  vid.onended=()=>{if(!R?.done){msg(R?`Faltan ${R.K-R.n} bloques. Graba un poco más de tiempo, o vuelve a analizar más lento.`:'No se encontró ningún QR de esta herramienta en el video. Acércate más y evita reflejos.',1);if(lastVid)$('bSlow').classList.remove('hide')}};
@@ -423,7 +486,7 @@ async function analyze(f,rate){
 $('fImg').onchange=async e=>{
  stopAll();const fs=[...e.target.files];e.target.value='';
  const sn=$('snap'),c2=sn.getContext('2d');
- for(const f of fs){try{const bm=await createImageBitmap(f);sn.width=bm.width;sn.height=bm.height;c2.drawImage(bm,0,0);$('empty').classList.add('hide');vid.classList.add('hide');sn.classList.remove('hide');scanSource(bm,bm.width,bm.height)}catch(err){}}
+ for(const f of fs){try{const bm=await createImageBitmap(f);sn.width=bm.width;sn.height=bm.height;c2.drawImage(bm,0,0);$('empty').classList.add('hide');vid.classList.add('hide');sn.classList.remove('hide');await decodeImage(grab(bm,bm.width,bm.height))}catch(err){}}
  if(!R?.done)msg(R?`Faltan ${R.K-R.n} bloques. Añade más fotos.`:'No se encontró ningún QR de esta herramienta en las fotos.',!!R);
 };
 $('bSim').onclick=()=>{
