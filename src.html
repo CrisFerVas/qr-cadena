@@ -372,7 +372,7 @@ function scanSource(el,w,h){
  if(sc.width!==W||sc.height!==H){sc.width=W;sc.height=H}
  sx.drawImage(el,0,0,W,H);scan(sx.getImageData(0,0,W,H).data,W,H);
 }
-const NOCAM='La cámara en vivo no está permitida dentro de Claude. Abre la versión web de esta página en Chrome para leer en vivo, o usa «Grabar video».';
+const NOCAM='La cámara en vivo no está permitida dentro de Claude. Para leer en vivo abre en Chrome: crisfervas.github.io/qr-cadena — o usa «Grabar video».';
 const vid=$('vid');let stream=null,vidUrl=null,lastVid=null,live=false;
 function showVid(){$('empty').classList.add('hide');$('snap').classList.add('hide');vid.classList.remove('hide')}
 function stopAll(){
